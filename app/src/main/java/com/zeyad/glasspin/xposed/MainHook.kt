@@ -1,9 +1,13 @@
 package com.zeyad.glasspin.xposed
 
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.drawable.ColorDrawable
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
+import android.widget.LinearLayout
 import com.zeyad.glasspin.prefs.GlassPinConfig
 import com.zeyad.glasspin.prefs.Prefs
 import com.zeyad.glasspin.ui.IosHaptics
@@ -15,12 +19,14 @@ import de.robv.android.xposed.XC_MethodReplacement
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.callbacks.XC_LoadPackage
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 class MainHook : IXposedHookLoadPackage {
 
     companion object {
         private const val TAG = "GlassPIN"
-        private const val TAG_KEY_DRAWABLE = 0x7A474C50 // Unique tag ID for styled views
+        private const val TAG_KEY_DRAWABLE = 0x7A474C50
     }
 
     override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
@@ -40,7 +46,7 @@ class MainHook : IXposedHookLoadPackage {
         // 2. Strictly scope to SystemUI ONLY (zero hooks in Launcher, Settings, or Framework)
         if (lpparam.packageName != "com.android.systemui") return
 
-        XposedBridge.log("$TAG: Initializing HyperOS 4 Lock Screen PIN Liquid Glass hooks")
+        XposedBridge.log("$TAG: Initializing HyperOS 4 iPhone Circular Liquid Glass PIN hooks")
         hookNumPadKey(lpparam.classLoader)
         hookKeyguardPinView(lpparam.classLoader)
     }
@@ -53,17 +59,16 @@ class MainHook : IXposedHookLoadPackage {
         XposedBridge.hookAllConstructors(numPadClass, object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 val view = param.thisObject as? View ?: return
-                view.post { applyLiquidGlassToButton(view) }
+                view.post { applyLiquidGlassToButton(view, forceCircularSize = true) }
             }
         })
 
-        // Re-apply if HyperOS reloads theme/colors on NumPadKey
         for (methodName in listOf("onFinishInflate", "reloadColors", "updateView", "onAttachedToWindow")) {
             runCatching {
                 XposedBridge.hookAllMethods(numPadClass, methodName, object : XC_MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
                         val view = param.thisObject as? View ?: return
-                        applyLiquidGlassToButton(view)
+                        applyLiquidGlassToButton(view, forceCircularSize = true)
                     }
                 })
             }
@@ -79,25 +84,18 @@ class MainHook : IXposedHookLoadPackage {
         for (className in pinClasses) {
             val clazz = runCatching { XposedHelpers.findClass(className, cl) }.getOrNull() ?: continue
 
-            runCatching {
-                XposedBridge.hookAllMethods(clazz, "onFinishInflate", object : XC_MethodHook() {
-                    override fun afterHookedMethod(param: MethodHookParam) {
-                        val root = param.thisObject as? ViewGroup ?: return
-                        root.post { stylePinContainer(root) }
-                    }
-                })
+            for (lifecycleMethod in listOf("onFinishInflate", "onAttachedToWindow")) {
+                runCatching {
+                    XposedBridge.hookAllMethods(clazz, lifecycleMethod, object : XC_MethodHook() {
+                        override fun afterHookedMethod(param: MethodHookParam) {
+                            val root = param.thisObject as? ViewGroup ?: return
+                            root.post { stylePinContainer(root) }
+                        }
+                    })
+                }
             }
 
-            runCatching {
-                XposedBridge.hookAllMethods(clazz, "onAttachedToWindow", object : XC_MethodHook() {
-                    override fun afterHookedMethod(param: MethodHookParam) {
-                        val root = param.thisObject as? ViewGroup ?: return
-                        root.post { stylePinContainer(root) }
-                    }
-                })
-            }
-
-            // Optional iPhone double-thud haptic when wrong PIN is entered
+            // Authentic iPhone double-thud haptic when wrong PIN is entered
             for (errMethod in listOf("startWrongPasswordAnimation", "onWrongPassword", "resetPasswordText")) {
                 runCatching {
                     XposedBridge.hookAllMethods(clazz, errMethod, object : XC_MethodHook() {
@@ -105,7 +103,6 @@ class MainHook : IXposedHookLoadPackage {
                             val root = param.thisObject as? View ?: return
                             val cfg = Prefs.readXposedConfig()
                             if (!cfg.enabled || !cfg.iosHaptics) return
-                            // resetPasswordText(animate=true, announce=true) -> trigger only on animated wrong-PIN reset
                             if (errMethod == "resetPasswordText") {
                                 val animate = param.args.getOrNull(0) as? Boolean ?: false
                                 val announce = param.args.getOrNull(1) as? Boolean ?: false
@@ -125,15 +122,19 @@ class MainHook : IXposedHookLoadPackage {
         if (!cfg.enabled) return
 
         runCatching {
-            // Allow iOS spring scale & drag rebound to expand slightly outside button bounds without clipping
+            val density = root.resources.displayMetrics.density
+            // Authentic iPhone PIN keypad geometry: 78dp circles, 22dp horizontal gap, 16dp vertical gap
+            val circlePx = (78f * density).roundToInt()
+            val hMarginPx = (11f * density).roundToInt()
+            val rowGapPx = (15f * density).roundToInt()
+
             disableClippingRecursively(root)
 
-            // Optional: remove heavy dark scrim/blur behind the PIN pad
             if (cfg.unblurBackground) {
                 clearPinBackgroundBlur(root)
             }
 
-            // Find all NumPadKey buttons + delete/ok buttons inside PIN container
+            val styledRows = HashSet<ViewGroup>()
             val queue = ArrayDeque<View>()
             queue.add(root)
             while (queue.isNotEmpty()) {
@@ -143,12 +144,20 @@ class MainHook : IXposedHookLoadPackage {
                     if (v.id != View.NO_ID) v.resources.getResourceEntryName(v.id) else ""
                 }.getOrDefault("")
 
-                if (clsName.contains("NumPadKey") ||
-                    clsName.contains("NumPadButton") ||
-                    idName == "delete_button" ||
-                    idName == "key_enter"
-                ) {
-                    applyLiquidGlassToButton(v)
+                val isNumKey = clsName.contains("NumPadKey") || clsName.contains("NumPadButton")
+                val isActionKey = idName == "delete_button" || idName == "key_enter"
+
+                if (isNumKey || isActionKey) {
+                    // Enforce exact square iPhone circle dimensions & spacing on NumPadKey
+                    if (isNumKey) {
+                        enforceIosCircleLayout(v, circlePx, hMarginPx)
+                        (v.parent as? ViewGroup)?.let { parentRow ->
+                            if (styledRows.add(parentRow)) {
+                                stylePinRow(parentRow, rowGapPx)
+                            }
+                        }
+                    }
+                    applyLiquidGlassToButton(v, forceCircularSize = isNumKey)
                 }
 
                 if (v is ViewGroup) {
@@ -162,60 +171,105 @@ class MainHook : IXposedHookLoadPackage {
         }
     }
 
-    private fun applyLiquidGlassToButton(view: View) {
+    private fun enforceIosCircleLayout(view: View, circlePx: Int, hMarginPx: Int) {
+        runCatching {
+            val lp = view.layoutParams ?: return
+            lp.width = circlePx
+            lp.height = circlePx
+            if (lp is LinearLayout.LayoutParams) {
+                lp.weight = 0f
+                lp.gravity = Gravity.CENTER
+                lp.setMargins(hMarginPx, 0, hMarginPx, 0)
+            } else if (lp is ViewGroup.MarginLayoutParams) {
+                lp.setMargins(hMarginPx, 0, hMarginPx, 0)
+            }
+            view.layoutParams = lp
+            view.requestLayout()
+        }
+    }
+
+    private fun stylePinRow(row: ViewGroup, rowGapPx: Int) {
+        runCatching {
+            row.clipChildren = false
+            row.clipToPadding = false
+            if (row is LinearLayout) {
+                row.gravity = Gravity.CENTER
+            }
+            val lp = row.layoutParams
+            if (lp is ViewGroup.MarginLayoutParams) {
+                lp.height = ViewGroup.LayoutParams.WRAP_CONTENT
+                lp.topMargin = rowGapPx / 2
+                lp.bottomMargin = rowGapPx / 2
+                row.layoutParams = lp
+            }
+        }
+    }
+
+    private fun applyLiquidGlassToButton(view: View, forceCircularSize: Boolean) {
         val cfg = Prefs.readXposedConfig()
         if (!cfg.enabled) return
 
         runCatching {
+            val density = view.resources.displayMetrics.density
+            if (forceCircularSize) {
+                val circlePx = (78f * density).roundToInt()
+                val hMarginPx = (11f * density).roundToInt()
+                enforceIosCircleLayout(view, circlePx, hMarginPx)
+            }
+
             val existing = view.getTag(TAG_KEY_DRAWABLE) as? LiquidGlassPinDrawable
             val drawable = if (existing != null) {
                 existing.updateConfig(cfg)
                 existing
             } else {
-                val created = LiquidGlassPinDrawable(cfg, view.resources.displayMetrics.density)
+                val created = LiquidGlassPinDrawable(cfg, density)
                 view.setTag(TAG_KEY_DRAWABLE, created)
                 val controller = PinSpringTouchController(view, created) { Prefs.readXposedConfig() }
                 attachChainedTouchListener(view, controller)
                 created
             }
 
-            // Apply optical Liquid Glass surface
-            view.background = drawable
+            // Force a true circular hardware outline so MiBlur & ripple NEVER render as a rectangle
+            view.outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(v: View, outline: Outline) {
+                    val size = min(v.width, v.height)
+                    val left = (v.width - size) / 2
+                    val top = (v.height - size) / 2
+                    outline.setOval(left, top, left + size, top + size)
+                }
+            }
             view.clipToOutline = true
+            view.background = drawable
 
-            // Try enabling HyperOS native hardware backdrop blur on this PIN button only
-            applyHyperOsNativeBlur(view, cfg)
+            applyHyperOsNativeBlur(view, cfg, density)
         }.onFailure {
             XposedBridge.log("$TAG: applyLiquidGlassToButton safe-caught: ${it.message}")
         }
     }
 
-    /**
-     * Enables Xiaomi HyperOS hardware pass-through blur strictly on the PIN button view
-     * via safe reflection so other system views remain 100% untouched.
-     */
-    private fun applyHyperOsNativeBlur(view: View, cfg: GlassPinConfig) {
+    private fun applyHyperOsNativeBlur(view: View, cfg: GlassPinConfig, density: Float) {
         runCatching {
             val viewClass = View::class.java
-            val setMode = viewClass.getMethod("setMiBackgroundBlurMode", Int::class.javaPrimitiveType)
-            val setRadius = viewClass.getMethod("setMiBackgroundBlurRadius", Int::class.javaPrimitiveType)
-            // Mode 1 = background blur behind view (HyperOS 2/3/4 MiBlur)
-            setMode.invoke(view, 1)
-            setRadius.invoke(view, cfg.nativeBlurRadius.coerceIn(20, 140))
+            viewClass.getMethod("setMiBackgroundBlurMode", Int::class.javaPrimitiveType)
+                .invoke(view, 1)
+            viewClass.getMethod("setMiBackgroundBlurRadius", Int::class.javaPrimitiveType)
+                .invoke(view, cfg.nativeBlurRadius.coerceIn(24, 140))
+            // Also pass circular corner radius to HyperOS MiBlur if available
+            runCatching {
+                val circleRadius = 40f * density
+                viewClass.getMethod("setMiBackgroundBlurCornerRadius", Float::class.javaPrimitiveType)
+                    .invoke(view, circleRadius)
+            }
         }
     }
 
-    /**
-     * Clears heavy dimming/blur directly on the PIN view container (PinKeyUnblur)
-     * without touching global keyguard or notification shade blur.
-     */
     private fun clearPinBackgroundBlur(root: ViewGroup) {
         runCatching {
             if (root.background is ColorDrawable) {
                 root.setBackgroundColor(Color.TRANSPARENT)
             }
-            val setMode = View::class.java.getMethod("setMiBackgroundBlurMode", Int::class.javaPrimitiveType)
-            setMode.invoke(root, 0)
+            View::class.java.getMethod("setMiBackgroundBlurMode", Int::class.javaPrimitiveType)
+                .invoke(root, 0)
         }
     }
 
@@ -231,9 +285,6 @@ class MainHook : IXposedHookLoadPackage {
         }
     }
 
-    /**
-     * Safely chains our non-consuming touch listener with any existing OnTouchListener on the view.
-     */
     private fun attachChainedTouchListener(view: View, newListener: View.OnTouchListener) {
         val existing = runCatching {
             val info = XposedHelpers.callMethod(view, "getListenerInfo")

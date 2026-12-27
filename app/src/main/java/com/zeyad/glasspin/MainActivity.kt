@@ -1,26 +1,30 @@
 package com.zeyad.glasspin
 
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
+import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import android.widget.GridLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import androidx.annotation.Keep
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
-import com.google.android.material.button.MaterialButton
-import com.google.android.material.materialswitch.MaterialSwitch
-import com.google.android.material.slider.Slider
 import com.zeyad.glasspin.prefs.GlassPinConfig
 import com.zeyad.glasspin.prefs.Prefs
 import com.zeyad.glasspin.ui.LiquidGlassPinDrawable
 import com.zeyad.glasspin.ui.PinSpringTouchController
+import java.util.Locale
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity() {
@@ -28,8 +32,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var config: GlassPinConfig
     private val previewDrawables = mutableListOf<LiquidGlassPinDrawable>()
 
-    // Hooked by MainHook to return true when active in Vector / LSPosed
-    @androidx.annotation.Keep
+    @Keep
     fun isModuleActive(): Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -47,9 +50,9 @@ class MainActivity : AppCompatActivity() {
         val bgGradient = GradientDrawable(
             GradientDrawable.Orientation.TL_BR,
             intArrayOf(
-                Color.parseColor("#0B1220"),
-                Color.parseColor("#13233F"),
-                Color.parseColor("#0A101D")
+                Color.parseColor("#08101E"),
+                Color.parseColor("#112340"),
+                Color.parseColor("#070D19")
             )
         )
 
@@ -60,7 +63,7 @@ class MainActivity : AppCompatActivity() {
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(22), dp(18), dp(36))
+            setPadding(dp(18), dp(24), dp(18), dp(36))
         }
 
         // Header
@@ -71,7 +74,7 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
         })
         container.addView(TextView(this).apply {
-            text = "تأثير Liquid Glass وحركة واهتزاز iOS لأزرار الباسورد فقط — وباقي الجهاز يفضل على Soft Glass الأصلي"
+            text = "أزرار باسورد دائرية بـ Liquid Glass وحركة واهتزاز iOS — وباقي الجهاز يفضل على Soft Glass الأصلي"
             textSize = 13.5f
             setTextColor(Color.parseColor("#B8C7E0"))
             setPadding(0, dp(4), 0, dp(14))
@@ -91,21 +94,21 @@ class MainActivity : AppCompatActivity() {
             })
         })
 
-        // Interactive live Liquid Glass PIN Preview Card
+        // Interactive live iPhone Circular Liquid Glass PIN Preview Card
         container.addView(buildPreviewCard())
 
         // Main switches card
         val switchesCard = buildGlassCard()
         switchesCard.addView(sectionTitle("التحكم الأساسي"))
         switchesCard.addView(buildSwitchRow(
-            title = "تفعيل أزرار الزجاج السائل",
-            subtitle = "تطبيق Liquid Glass على لوحة أرقام شاشة القفل فقط",
+            title = "تفعيل أزرار الزجاج السائل الدائرية",
+            subtitle = "تطبيق Liquid Glass وتباعد الآيفون على لوحة الباسورد فقط",
             checked = config.enabled
         ) { saveConfig { it.copy(enabled = this) } })
 
         switchesCard.addView(buildSwitchRow(
             title = "إزالة التضبيب والتعتيم خلف الأرقام",
-            subtitle = "إظهار خلفية شاشة القفل واضحة ورا أزرار الزجاج",
+            subtitle = "إظهار خلفية شاشة القفل واضحة ورا الأزرار الزجاجية",
             checked = config.unblurBackground
         ) { saveConfig { it.copy(unblurBackground = this) } })
 
@@ -128,58 +131,59 @@ class MainActivity : AppCompatActivity() {
         ) { saveConfig { it.copy(iosHaptics = this) } })
         container.addView(switchesCard)
 
-        // Tuning sliders card
+        // Tuning SeekBars card (crash-proof integer SeekBars!)
         val tuneCard = buildGlassCard()
         tuneCard.addView(sectionTitle("ضبط الزجاج والاهتزاز"))
 
-        tuneCard.addView(buildSliderRow(
+        tuneCard.addView(buildSeekRow(
             title = "قوة اهتزاز iOS (0 خفيف · 1 متوازن · 2 قوي)",
-            value = config.hapticStrength.toFloat(),
-            from = 0f, to = 2f, step = 1f
-        ) { v -> saveConfig { it.copy(hapticStrength = v.roundToInt()) } })
+            max = 2,
+            current = config.hapticStrength.coerceIn(0, 2),
+            formatter = { listOf("خفيف", "متوازن (iOS)", "قوي")[it.coerceIn(0, 2)] }
+        ) { p -> saveConfig { it.copy(hapticStrength = p) } })
 
-        tuneCard.addView(buildSliderRow(
+        tuneCard.addView(buildSeekRow(
             title = "قوة حركة السبرنج والارتداد",
-            value = config.springStrength,
-            from = 0.5f, to = 1.6f, step = 0.1f
-        ) { v -> saveConfig { it.copy(springStrength = v) } })
+            max = 11,
+            current = ((config.springStrength - 0.5f) * 10f).roundToInt().coerceIn(0, 11),
+            formatter = { String.format(Locale.US, "%.1fx", 0.5f + it * 0.1f) }
+        ) { p -> saveConfig { it.copy(springStrength = 0.5f + p * 0.1f) } })
 
-        tuneCard.addView(buildSliderRow(
+        tuneCard.addView(buildSeekRow(
             title = "شفافية جسم الزجاج",
-            value = config.glassAlpha,
-            from = 0.08f, to = 0.45f, step = 0.01f
-        ) { v -> saveConfig { it.copy(glassAlpha = v) } })
+            max = 37,
+            current = ((config.glassAlpha - 0.08f) * 100f).roundToInt().coerceIn(0, 37),
+            formatter = { "${8 + it}%" }
+        ) { p -> saveConfig { it.copy(glassAlpha = (8 + p) / 100f) } })
 
-        tuneCard.addView(buildSliderRow(
+        tuneCard.addView(buildSeekRow(
             title = "لمعة حواف الزجاج (Rim Highlight)",
-            value = config.rimHighlight,
-            from = 0.20f, to = 1.0f, step = 0.05f
-        ) { v -> saveConfig { it.copy(rimHighlight = v) } })
+            max = 16,
+            current = ((config.rimHighlight - 0.20f) / 0.05f).roundToInt().coerceIn(0, 16),
+            formatter = { "${20 + it * 5}%" }
+        ) { p -> saveConfig { it.copy(rimHighlight = 0.20f + p * 0.05f) } })
 
-        tuneCard.addView(buildSliderRow(
+        tuneCard.addView(buildSeekRow(
             title = "تضبيب الزجاج الداخلي (HyperOS MiBlur)",
-            value = config.nativeBlurRadius.toFloat(),
-            from = 20f, to = 130f, step = 4f
-        ) { v -> saveConfig { it.copy(nativeBlurRadius = v.roundToInt()) } })
+            max = 28,
+            current = ((config.nativeBlurRadius - 24) / 4).coerceIn(0, 28),
+            formatter = { "${24 + it * 4}px" }
+        ) { p -> saveConfig { it.copy(nativeBlurRadius = 24 + p * 4) } })
 
-        tuneCard.addView(buildSliderRow(
-            title = "شكل الأزرار (100 = دائري iOS كامل)",
-            value = config.cornerRadiusDp.coerceAtMost(100f),
-            from = 14f, to = 100f, step = 2f
-        ) { v ->
-            val radius = if (v >= 98f) 999f else v
-            saveConfig { it.copy(cornerRadiusDp = radius) }
-        })
         container.addView(tuneCard)
 
         // One-tap SystemUI Restart button
-        val restartBtn = MaterialButton(this).apply {
+        val restartBtn = TextView(this).apply {
             text = "إعادة تشغيل SystemUI لتطبيق التغييرات"
-            textSize = 15f
+            textSize = 15.5f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#2563EB"))
-            cornerRadius = dp(18)
-            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#2563EB"))
+                cornerRadius = dp(18).toFloat()
+            }
+            setPadding(dp(16), dp(15), dp(16), dp(15))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -207,8 +211,8 @@ class MainActivity : AppCompatActivity() {
                     Color.parseColor("#0F766E"),
                     Color.parseColor("#1E1B4B")
                 )
-            ).apply { cornerRadius = dp(20).toFloat() }
-            setPadding(dp(16), dp(18), dp(16), dp(18))
+            ).apply { cornerRadius = dp(22).toFloat() }
+            setPadding(dp(16), dp(20), dp(16), dp(20))
             clipChildren = false
             clipToPadding = false
             layoutParams = LinearLayout.LayoutParams(
@@ -220,6 +224,7 @@ class MainActivity : AppCompatActivity() {
         val grid = GridLayout(this).apply {
             columnCount = 3
             rowCount = 2
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
             clipChildren = false
             clipToPadding = false
             layoutParams = FrameLayout.LayoutParams(
@@ -230,20 +235,27 @@ class MainActivity : AppCompatActivity() {
         }
 
         val digits = listOf("1" to "", "2" to "ABC", "3" to "DEF", "4" to "GHI", "5" to "JKL", "6" to "MNO")
-        val btnSize = dp(74)
+        val btnSize = dp(78)
         for ((num, letters) in digits) {
             val btn = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
                 isClickable = true
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(v: View, outline: Outline) {
+                        val s = min(v.width, v.height)
+                        outline.setOval(0, 0, s, s)
+                    }
+                }
+                clipToOutline = true
                 layoutParams = GridLayout.LayoutParams().apply {
                     width = btnSize
                     height = btnSize
-                    setMargins(dp(9), dp(7), dp(9), dp(7))
+                    setMargins(dp(11), dp(8), dp(11), dp(8))
                 }
                 addView(TextView(this@MainActivity).apply {
                     text = num
-                    textSize = 26f
+                    textSize = 28f
                     setTextColor(Color.WHITE)
                     gravity = Gravity.CENTER
                     typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
@@ -253,7 +265,7 @@ class MainActivity : AppCompatActivity() {
                         text = letters
                         textSize = 9.5f
                         letterSpacing = 0.14f
-                        setTextColor(Color.parseColor("#D8E6FF"))
+                        setTextColor(Color.parseColor("#E2EEFF"))
                         gravity = Gravity.CENTER
                     })
                 }
@@ -296,6 +308,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    @Suppress("UseSwitchCompatOrMaterialCode")
     private fun buildSwitchRow(
         title: String,
         subtitle: String,
@@ -323,7 +336,7 @@ class MainActivity : AppCompatActivity() {
                 })
             }
 
-            val sw = MaterialSwitch(this@MainActivity).apply {
+            val sw = Switch(this@MainActivity).apply {
                 isChecked = checked
                 setOnCheckedChangeListener { _, isChecked -> isChecked.onToggle() }
             }
@@ -333,40 +346,37 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun buildSliderRow(
+    private fun buildSeekRow(
         title: String,
-        value: Float,
-        from: Float,
-        to: Float,
-        step: Float,
-        onChange: (Float) -> Unit
+        max: Int,
+        current: Int,
+        formatter: (Int) -> String,
+        onChange: (Int) -> Unit
     ): LinearLayout {
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(6), 0, dp(4))
+            setPadding(0, dp(8), 0, dp(6))
 
             val valueText = TextView(this@MainActivity).apply {
-                text = "$title: ${formatVal(value, step)}"
+                text = "$title: ${formatter(current)}"
                 textSize = 13.5f
                 setTextColor(Color.WHITE)
             }
-            val slider = Slider(this@MainActivity).apply {
-                valueFrom = from
-                valueTo = to
-                stepSize = step
-                this.value = value.coerceIn(from, to)
-                addOnChangeListener { _, v, _ ->
-                    valueText.text = "$title: ${formatVal(v, step)}"
-                    onChange(v)
-                }
+            val seek = SeekBar(this@MainActivity).apply {
+                this.max = max
+                progress = current.coerceIn(0, max)
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                        valueText.text = "$title: ${formatter(p)}"
+                        if (fromUser) onChange(p)
+                    }
+                    override fun onStartTrackingTouch(sb: SeekBar?) {}
+                    override fun onStopTrackingTouch(sb: SeekBar?) {}
+                })
             }
             addView(valueText)
-            addView(slider)
+            addView(seek)
         }
-    }
-
-    private fun formatVal(v: Float, step: Float): String {
-        return if (step >= 1f) v.roundToInt().toString() else String.format(java.util.Locale.US, "%.2f", v)
     }
 
     private fun saveConfig(transform: (GlassPinConfig) -> GlassPinConfig) {

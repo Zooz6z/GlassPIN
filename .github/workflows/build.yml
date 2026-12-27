@@ -69,15 +69,15 @@ jobs:
             echo "ERROR: Release APK not found at $APK_PATH" | tee ci_logs/03-verify.log
             exit 1
           fi
-          cp "$APK_PATH" "app/build/outputs/apk/release/GlassPIN-v1.0.0-HyperOS4.apk"
-          ls -lh "app/build/outputs/apk/release/GlassPIN-v1.0.0-HyperOS4.apk" | tee ci_logs/03-verify.log
+          cp "$APK_PATH" "app/build/outputs/apk/release/GlassPIN-v1.1.0-HyperOS4.apk"
+          ls -lh "app/build/outputs/apk/release/GlassPIN-v1.1.0-HyperOS4.apk" | tee ci_logs/03-verify.log
 
       - name: Upload Release APK
         if: always() && steps.verify_apk.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
-          name: GlassPIN-v1.0.0-HyperOS4-APK
-          path: app/build/outputs/apk/release/GlassPIN-v1.0.0-HyperOS4.apk
+          name: GlassPIN-v1.1.0-HyperOS4-APK
+          path: app/build/outputs/apk/release/GlassPIN-v1.1.0-HyperOS4.apk
           retention-days: 30
 
       - name: Upload CI Logs
